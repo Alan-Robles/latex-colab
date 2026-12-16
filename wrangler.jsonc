@@ -1,0 +1,22 @@
+{
+  // Un solo Worker (plan gratuito de Cloudflare) sirve:
+  //   /                  la app (dist/, generada por `vite build`)
+  //   /core/busytex/*    el motor LaTeX (archivos grandes partidos y vueltos a unir)
+  //   /parties/*         la sincronización (Durable Object por proyecto)
+  // Local:     npm run dev:server   (http://localhost:8787, junto con `npm run dev`)
+  // Publicar:  npm run deploy       (requiere `npx wrangler login` una vez)
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "latex-colab",
+  "main": "server/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/parties/*", "/core/busytex/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "project", "class_name": "ProjectServer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ProjectServer"] }],
+  "observability": { "enabled": true }
+}

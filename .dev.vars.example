@@ -1,0 +1,5 @@
+# Copia este archivo como .dev.vars (no se sube a git) para `npm run dev:server`.
+SUPABASE_URL=https://TU-PROYECTO.supabase.co
+SUPABASE_ANON_KEY=tu-clave-anon-o-publishable
+# Solo para probar sin Supabase (cualquiera entra como dueño). Nunca en producción.
+# AUTH_DISABLED=true
