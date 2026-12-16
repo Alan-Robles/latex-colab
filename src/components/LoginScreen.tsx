@@ -1,6 +1,17 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth, useLocalSignIn } from '../lib/auth';
-import { AUTH_DISABLED } from '../lib/supabase';
+import { AUTH_DISABLED, enabledProviders } from '../lib/supabase';
+
+/** Traduce los errores más comunes de Supabase Auth. */
+function friendlyError(message: string): string {
+  if (/rate limit|too many|429/i.test(message)) {
+    return 'Se alcanzó el límite de correos de inicio de sesión (Supabase envía pocos por hora sin un servidor de correo propio). Espera un rato o entra con Google.';
+  }
+  if (/provider is not enabled|unsupported provider/i.test(message)) {
+    return 'El inicio de sesión con Google no está activado en Supabase.';
+  }
+  return message;
+}
 
 export function LoginScreen({ reason }: { reason?: string }) {
   const { signInWithGoogle, signInWithEmail } = useAuth();
@@ -9,6 +20,11 @@ export function LoginScreen({ reason }: { reason?: string }) {
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [google, setGoogle] = useState(false);
+
+  useEffect(() => {
+    if (!AUTH_DISABLED) enabledProviders().then((p) => setGoogle(p.google));
+  }, []);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -16,7 +32,7 @@ export function LoginScreen({ reason }: { reason?: string }) {
     try {
       await fn();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyError(err instanceof Error ? err.message : String(err)));
     } finally {
       setBusy(false);
     }
@@ -56,6 +72,7 @@ export function LoginScreen({ reason }: { reason?: string }) {
         </div>
       ) : (
         <div className="login-card">
+          {google && (
           <button className="btn google-btn" disabled={busy} onClick={() => run(signInWithGoogle)}>
             <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
               <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
@@ -65,7 +82,8 @@ export function LoginScreen({ reason }: { reason?: string }) {
             </svg>
             Continuar con Google
           </button>
-          <div className="login-sep">o con un enlace a tu correo</div>
+          )}
+          <div className="login-sep">{google ? 'o con un enlace a tu correo' : 'Entra con un enlace a tu correo'}</div>
           <form
             className="join-row"
             onSubmit={(e) => {

@@ -28,3 +28,15 @@ export async function accessToken(): Promise<string | null> {
   const { data } = await supabase.auth.getSession();
   return data.session?.access_token ?? null;
 }
+
+/** Proveedores de inicio de sesión activos en el proyecto de Supabase. */
+export async function enabledProviders(): Promise<{ google: boolean; email: boolean }> {
+  if (!url || !key) return { google: false, email: false };
+  try {
+    const res = await fetch(`${url.replace(/\/+$/, '')}/auth/v1/settings`, { headers: { apikey: key } });
+    const data = (await res.json()) as { external?: Record<string, boolean> };
+    return { google: Boolean(data.external?.google), email: data.external?.email !== false };
+  } catch {
+    return { google: true, email: true };
+  }
+}
