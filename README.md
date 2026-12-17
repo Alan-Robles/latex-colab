@@ -62,6 +62,30 @@ node scripts/mock-supabase.mjs &                      # Supabase simulado en :54
 npm run test:auth                                     # autorización del servidor (con .dev.vars apuntando al simulador)
 ```
 
+## Insertar (constructores visuales)
+
+El botón **Insertar** (junto a Compilar) arma figuras con botones, las guarda en el proyecto
+(`ecuacion1`, `tabla1`, `grafica1`…) y las pega donde está el cursor. Los paquetes que necesitan
+se agregan solos al encabezado del documento que se compila.
+
+| Tipo | Cómo se arma | LaTeX | Vista previa |
+|---|---|---|---|
+| Ecuación | Paleta estilo Wolfram (básico, cálculo, griego, relaciones, conjuntos, funciones, estadística, matrices) | amsmath | KaTeX, instantánea |
+| Tabla | Cuadrícula, pegar desde Excel, celdas unidas, colores | booktabs / xcolor | instantánea |
+| Gráfica | Funciones `y = …` o datos (líneas, puntos, barras) | pgfplots | SVG instantánea |
+| Algoritmo | Pseudocódigo en español con sangrías | algorithm + algpseudocode | motor LaTeX |
+| Árbol | Una línea por nodo, sangría = hijo | forest | motor LaTeX |
+| Diagrama | Pasos de un diagrama de flujo, «No» a cualquier paso | TikZ | motor LaTeX |
+| Circuito | Fuente + componentes en serie o paralelo | circuitikz | motor LaTeX |
+| Molécula | Plantillas y botones de enlaces/anillos | chemfig | motor LaTeX |
+
+Lo insertado queda entre `% [latexcolab:nombre]` y `% [/latexcolab:nombre]`: si después editas
+el elemento, sus copias en el documento se actualizan solas. Lo que escribas a mano dentro de
+esos marcadores se reemplaza al actualizar.
+
+**Localizador:** doble clic en el PDF lleva a la línea del código; doble clic en el código lleva
+al lugar del PDF (SyncTeX).
+
 ### Arquitectura
 
 ```
@@ -117,7 +141,7 @@ El script descarga cada paquete del **snapshot de TeX Live del 1 de marzo de 202
 (misma versión que el motor; versiones más nuevas pueden ser incompatibles) a
 `public/core/texmf-extra/`, y la app los inyecta en cada compilación.
 
-Ya incluidos: `babel-spanish`, `biblatex-apa`, `apacite`.
+Ya incluidos: `babel-spanish`, `biblatex-apa`, `apacite`, `algorithmicx`, `algorithms`, `simplekv` (para chemfig).
 
 ### Nota sobre APA + español
 

@@ -10,9 +10,9 @@ interface Props {
   filename: string;
   /** Botón de compilar y datos del documento (lado izquierdo de la barra). */
   toolbarLeft?: ReactNode;
-  /** Zonas a resaltar (en puntos PDF) y un contador que cambia en cada petición. */
-  highlights?: { rects: Rect[]; n: number } | null;
-  /** Clic en la página: posición en puntos PDF, para ubicarla en el código. */
+  /** Zona a la que hay que desplazarse (en puntos PDF); `n` cambia en cada petición. Sin resaltar. */
+  scrollTo?: { rect: Rect; n: number } | null;
+  /** Doble clic en la página: posición en puntos PDF, para ubicarla en el código. */
   onSyncClick?: (page: number, x: number, y: number) => void;
   dimmed?: boolean;
 }
@@ -29,7 +29,7 @@ const ZOOMS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
  * Visor con pdf.js: cada página es un <canvas> con una capa encima para resaltar lo que
  * corresponde a una línea del código. Conserva la posición de desplazamiento al recompilar.
  */
-export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick, dimmed }: Props) {
+export function PdfViewer({ pdf, filename, toolbarLeft, scrollTo, onSyncClick, dimmed }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const slotsRef = useRef<(HTMLDivElement | null)[]>([]);
   const wrapsRef = useRef<(HTMLDivElement | null)[]>([]);
@@ -114,9 +114,9 @@ export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick,
     };
   }, [doc, pages]);
 
-  // Lleva a la vista la primera zona resaltada.
+  // Lleva a la vista la zona pedida (centrada en el tercio superior).
   useEffect(() => {
-    const first = highlights?.rects[0];
+    const first = scrollTo?.rect;
     const scroller = scrollRef.current;
     const wrap = first ? wrapsRef.current[first.page - 1] : null;
     const info = first ? pages[first.page - 1] : null;
@@ -126,7 +126,9 @@ export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick,
     if (top < scroller.scrollTop + 40 || bottom > scroller.scrollTop + scroller.clientHeight - 40) {
       scroller.scrollTo({ top: Math.max(0, top - scroller.clientHeight / 3), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }
-  }, [highlights, pages]);
+    // Solo cuando cambia la petición, no al recompilar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scrollTo]);
 
   const onScroll = () => {
     const scroller = scrollRef.current;
@@ -140,7 +142,8 @@ export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick,
   };
 
   const onPageClick = (e: ReactMouseEvent<HTMLDivElement>, index: number) => {
-    if (!onSyncClick || window.getSelection()?.toString()) return;
+    if (!onSyncClick) return;
+    window.getSelection()?.removeAllRanges();
     const rect = e.currentTarget.getBoundingClientRect();
     const scale = pages[index]?.scale ?? 1;
     onSyncClick(index + 1, (e.clientX - rect.left) / scale, (e.clientY - rect.top) / scale);
@@ -166,7 +169,6 @@ export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick,
   };
 
   const numPages = doc && pdf ? pages.length : 0;
-  const byPage = (i: number) => (highlights?.rects ?? []).filter((r) => r.page === i + 1);
 
   return (
     <div className="pdf-viewer">
@@ -206,8 +208,8 @@ export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick,
               ref={(el) => {
                 wrapsRef.current[i] = el;
               }}
-              onClick={(e) => onPageClick(e, i)}
-              title={onSyncClick ? 'Clic para ir al código' : undefined}
+              onDoubleClick={(e) => onPageClick(e, i)}
+              title={onSyncClick ? 'Doble clic para ir al código' : undefined}
             >
               <div
                 className="pdf-canvas"
@@ -215,13 +217,6 @@ export function PdfViewer({ pdf, filename, toolbarLeft, highlights, onSyncClick,
                   slotsRef.current[i] = el;
                 }}
               />
-              {byPage(i).map((r, k) => (
-                <div
-                  key={`${highlights?.n}-${k}`}
-                  className="pdf-hl"
-                  style={{ left: r.x * p.scale - 3, top: r.y * p.scale - 2, width: r.w * p.scale + 6, height: r.h * p.scale + 4 }}
-                />
-              ))}
             </div>
           ))}
       </div>

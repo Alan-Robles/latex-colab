@@ -58,9 +58,33 @@
       "apacannx.bst",
       "apacite.bst",
       "apacitex.bst"
+    ],
+    "algorithmicx": [
+      "algc.sty",
+      "algcompatible.sty",
+      "algmatlab.sty",
+      "algorithmicx.sty",
+      "algpascal.sty",
+      "algpseudocode.sty"
+    ],
+    "algorithms": [
+      "algorithm.sty",
+      "algorithmic.sty"
+    ],
+    "simplekv": [
+      "simplekv.sty",
+      "simplekv.tex"
     ]
   },
   "files": [
+    "algc.sty",
+    "algcompatible.sty",
+    "algmatlab.sty",
+    "algorithm.sty",
+    "algorithmic.sty",
+    "algorithmicx.sty",
+    "algpascal.sty",
+    "algpseudocode.sty",
     "american-apa.lbx",
     "apa.bbx",
     "apa.cbx",
@@ -106,6 +130,8 @@
     "romanian-apa.lbx",
     "romanidx.sty",
     "russian-apa.lbx",
+    "simplekv.sty",
+    "simplekv.tex",
     "slovene-apa.lbx",
     "spanish-apa.lbx",
     "spanish.apc",

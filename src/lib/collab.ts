@@ -5,6 +5,7 @@ import * as encoding from 'lib0/encoding';
 import { encodeAwarenessUpdate } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { isTextPath, joinPath, parentFolders } from './paths';
+import type { ElementRecord } from './elements';
 import { accessToken } from './supabase';
 import type { Engine, Project, ProjectFile } from './types';
 
@@ -143,6 +144,8 @@ export class ProjectSession {
   readonly meta: Y.Map<unknown>;
   readonly files: Y.Map<Y.Map<unknown>>;
   readonly folders: Y.Map<boolean>;
+  /** Elementos de "Insertar" (ecuacion1, tabla1…), como JSON. */
+  readonly elements: Y.Map<string>;
 
   #snapshot: Snapshot;
   #listeners = new Set<() => void>();
@@ -157,6 +160,7 @@ export class ProjectSession {
     this.meta = this.doc.getMap('meta');
     this.files = this.doc.getMap('files');
     this.folders = this.doc.getMap('folders');
+    this.elements = this.doc.getMap('elements');
     this.#snapshot = this.#computeSnapshot();
 
     this.local = new IndexeddbPersistence(`latex-colab:${id}`, this.doc);
@@ -257,6 +261,29 @@ export class ProjectSession {
       files,
       folders: [...this.folders.keys()],
     };
+  }
+
+  // ---------- Elementos de "Insertar" ----------
+  listElements(): ElementRecord[] {
+    const out: ElementRecord[] = [];
+    this.elements.forEach((json) => {
+      try {
+        out.push(JSON.parse(json) as ElementRecord);
+      } catch {
+        // Ignora entradas dañadas.
+      }
+    });
+    return out.sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true }));
+  }
+  saveElement(rec: ElementRecord) {
+    this.elements.set(rec.id, JSON.stringify(rec));
+  }
+  deleteElement(id: string) {
+    this.elements.delete(id);
+  }
+  onElements(l: () => void) {
+    this.elements.observe(l);
+    return () => this.elements.unobserve(l);
   }
 
   // ---------- Presencia ----------

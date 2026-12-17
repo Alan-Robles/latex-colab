@@ -33,6 +33,10 @@ import { extOf } from '../lib/paths';
 
 export interface EditorHandle {
   goToLine: (line: number) => void;
+  /** Inserta en el cursor. `block`: en su propia línea. Devuelve false si no hay editor. */
+  insert: (text: string, block: boolean) => boolean;
+  /** Línea donde está el cursor (1-based). */
+  cursorLine: () => number | null;
 }
 
 interface Props {
@@ -43,7 +47,7 @@ interface Props {
   /** Lectores: pueden ver y seleccionar, no editar. */
   readOnly?: boolean;
   onCompile: () => void;
-  /** Clic en el texto: línea (1-based) donde quedó el cursor, para ubicarla en el PDF. */
+  /** Doble clic en el texto: línea (1-based), para ubicarla en el PDF. */
   onLineClick?: (line: number) => void;
   /** Saltar a una línea (desde el PDF o el log). `n` cambia en cada petición. */
   reveal?: { line: number; n: number } | null;
@@ -142,12 +146,9 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session,
       theme,
       yCollab(text, session.provider.awareness, { undoManager: session.undoManagerFor(text, fileId) }),
       EditorView.domEventHandlers({
-        mouseup: (_e, view) => {
-          // Después de que CodeMirror mueva el cursor.
-          setTimeout(() => {
-            const head = view.state.selection.main.head;
-            onLineClickRef.current?.(view.state.doc.lineAt(head).number);
-          }, 0);
+        dblclick: (e, view) => {
+          const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+          if (pos !== null) onLineClickRef.current?.(view.state.doc.lineAt(pos).number);
           return false;
         },
       }),
@@ -182,6 +183,24 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session,
     goToLine(line: number) {
       goTo(viewRef.current, line);
     },
+    insert(text: string, block: boolean) {
+      const view = viewRef.current;
+      if (!view) return false;
+      const { from, to } = view.state.selection.main;
+      let t = text;
+      if (block) {
+        const line = view.state.doc.lineAt(from);
+        if (view.state.sliceDoc(line.from, from).trim()) t = `\n${t}`;
+        if (view.state.sliceDoc(to, view.state.doc.lineAt(to).to).trim()) t = `${t}\n`;
+      }
+      view.dispatch({ changes: { from, to, insert: t }, selection: { anchor: from + t.length }, scrollIntoView: true });
+      view.focus();
+      return true;
+    },
+    cursorLine() {
+      const view = viewRef.current;
+      return view ? view.state.doc.lineAt(view.state.selection.main.head).number : null;
+    },
   }));
 
   return <div className="editor-host" ref={hostRef} />;
@@ -190,6 +209,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session,
 function goTo(view: EditorView | null, line: number) {
   if (!view) return;
   const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
-  view.dispatch({ selection: { anchor: l.from, head: l.to }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) });
+  // Solo mueve el cursor al inicio de la línea y la centra; sin seleccionar ni resaltar.
+  view.dispatch({ selection: { anchor: l.from }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) });
   view.focus();
 }

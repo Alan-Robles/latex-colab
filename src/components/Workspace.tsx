@@ -11,6 +11,7 @@ import { renameProjectRecord, ROLE_LABEL, type Role } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { readUpload, type ConnStatus, type FileEntry, type LocalUser, type Peer, type ProjectSession } from '../lib/collab';
 import { compileProject, subscribeEngine, type EngineStatus } from '../lib/compiler';
+import { findBlocks, planPreamble, wrapForInsert, type ElementRecord } from '../lib/elements';
 import { parseLog, type LogIssue } from '../lib/logParser';
 import { basename, dirname, extOf, isTextPath, isValidPath, joinPath, normalizePath } from '../lib/paths';
 import { downloadBlob, exportZip } from '../lib/projects';
@@ -22,6 +23,7 @@ import { BinaryPreview } from './BinaryPreview';
 import { useDialog } from './Dialog';
 import { Editor, type EditorHandle } from './Editor';
 import { FileTree } from './FileTree';
+import { InsertDialog } from './insert/InsertDialog';
 import { LogPanel } from './LogPanel';
 import { PdfViewer } from './PdfViewer';
 import { ShareDialog } from './ShareDialog';
@@ -159,7 +161,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
   const [pdf, setPdf] = useState<Uint8Array | null>(null);
   const [compiledPath, setCompiledPath] = useState<string | null>(null);
   const [sync, setSync] = useState<SyncTex | null>(null);
-  const [highlights, setHighlights] = useState<{ rects: Rect[]; n: number } | null>(null);
+  const [pdfScroll, setPdfScroll] = useState<{ rect: Rect; n: number } | null>(null);
   const [reveal, setReveal] = useState<{ id: string; line: number; n: number } | null>(null);
   const [rawLog, setRawLog] = useState('');
   const [issues, setIssues] = useState<LogIssue[]>([]);
@@ -168,6 +170,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
   const [conn, setConn] = useState<ConnStatus>(session.status);
   const [peers, setPeers] = useState<Peer[]>(() => session.peers());
   const [shareOpen, setShareOpen] = useState(false);
+  const [insertWhere, setInsertWhere] = useState<string | null>(null);
   const [sideOpen, setSideOpen] = useState(() => localStorage.getItem('latex-colab:side') !== 'closed');
   const [note, setNote] = useState<string | null>(null);
   const editorHandle = useRef<EditorHandle>(null);
@@ -206,10 +209,9 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     try {
       const p = { ...(await session.toProject()), mainFile: goal };
       const { result, ms, texLog } = await compileProject(p);
-      if (result.pdf) {
+      if (result.pdf?.length) {
         setPdf(result.pdf);
         setCompiledPath(goal);
-        setHighlights(null);
         setSync(result.synctex ? await SyncTex.fromBytes(result.synctex, Object.keys(p.files)) : null);
       }
       const fullLog = texLog ? `${texLog}\n\n===== Salida del motor =====\n${result.log}` : result.log;
@@ -259,10 +261,9 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     }
     const rects = sync.forward(path, line);
     if (rects.length) {
-      setHighlights({ rects, n: next() });
+      setPdfScroll({ rect: rects[0], n: next() });
       setNote(null);
     } else if (!sync.files.has(path)) {
-      setHighlights(null);
       setNote(`El PDF es de ${basename(compiledPath ?? '')}: compila ${basename(path)} para ubicar esta línea.`);
     }
   };
@@ -273,13 +274,70 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     const id = openPath(loc.path);
     if (!id) return;
     setReveal({ id, line: loc.line, n: next() });
-    setHighlights({ rects: sync!.forward(loc.path, loc.line), n: next() });
   };
 
   const onJump = (issue: LogIssue) => {
     const file = issue.file && filePaths.includes(issue.file) ? issue.file : target;
     const id = file ? openPath(file) : null;
     if (id && issue.line) setReveal({ id, line: issue.line, n: next() });
+  };
+
+  // ---------- Insertar (ecuaciones, tablas, gráficas…) ----------
+  /** Agrega al documento que se compila los paquetes y la configuración que pide el elemento. */
+  const applyPreamble = (rec: ElementRecord): number => {
+    const docPath = targetRef.current;
+    const yt = docPath ? session.getText(docPath) : undefined;
+    if (!yt) return 0;
+    const plan = planPreamble(yt.toString(), rec.packages, rec.preamble);
+    session.doc.transact(() => plan.forEach((p) => yt.insert(p.pos, p.text)));
+    return plan.length;
+  };
+
+  const openInsert = () => {
+    const line = current?.kind === 'text' ? editorHandle.current?.cursorLine() : null;
+    setInsertWhere(current?.kind === 'text' && line ? `${basename(current.path)}, línea ${line}` : target ? `${basename(target)} (al final)` : 'el documento');
+  };
+
+  const insertElement = (rec: ElementRecord) => {
+    const text = wrapForInsert(rec);
+    let where: string | null = null;
+    if (current?.kind === 'text' && editorHandle.current?.insert(text, rec.block)) {
+      where = current.path;
+    } else if (target) {
+      const yt = session.getText(target);
+      if (yt) {
+        const src = yt.toString();
+        const at = src.lastIndexOf('\\end{document}');
+        yt.insert(at >= 0 ? at : src.length, `${text}\n\n`);
+        where = target;
+      }
+    }
+    if (!where) {
+      setNote('Abre un archivo .tex para insertar.');
+      return;
+    }
+    const added = applyPreamble(rec);
+    setNote(`«${rec.name}» insertado en ${basename(where)}${added ? ` · paquetes agregados a ${basename(targetRef.current ?? '')}` : ''}.`);
+  };
+
+  /** Reemplaza el contenido de cada copia marcada de este elemento en todos los archivos. */
+  const updateEverywhere = (rec: ElementRecord): number => {
+    let count = 0;
+    session.doc.transact(() => {
+      for (const f of session.getSnapshot().files) {
+        if (f.kind !== 'text') continue;
+        const yt = session.getText(f.path);
+        if (!yt) continue;
+        const blocks = findBlocks(yt.toString(), rec.name);
+        for (const b of [...blocks].reverse()) {
+          yt.delete(b.from, b.to - b.from);
+          yt.insert(b.from, rec.latex);
+          count++;
+        }
+      }
+    });
+    if (count) applyPreamble(rec);
+    return count;
   };
 
   // ---------- Operaciones de archivos ----------
@@ -609,7 +667,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
             </button>
             <span className="status-spacer" />
             <span className="status-note">
-              {note ?? (uploading > 0 ? `Subiendo ${uploading} archivo(s)…` : 'Clic en el código o en el PDF para ubicarlo en el otro lado')}
+              {note ?? (uploading > 0 ? `Subiendo ${uploading} archivo(s)…` : 'Doble clic en el código o en el PDF para ir al otro lado')}
             </span>
             <button className="icon-btn" onClick={onDownloadZip} aria-label="Descargar el proyecto en .zip" title="Descargar el proyecto en .zip">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -625,7 +683,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
           <PdfViewer
             pdf={pdf}
             filename={`${basename(compiledPath ?? target ?? 'documento').replace(/\.tex$/, '')}.pdf`}
-            highlights={highlights}
+            scrollTo={pdfScroll}
             onSyncClick={sync ? onPdfClick : undefined}
             dimmed={compiling}
             toolbarLeft={
@@ -636,6 +694,12 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
                     <path d="M21 3v5h-5" />
                   </svg>
                   {compiling ? 'Compilando…' : 'Compilar'}
+                </button>
+                <button className="insert-btn" onClick={openInsert} disabled={!canEdit} title={canEdit ? 'Insertar ecuación, tabla, gráfica…' : 'Solo lectura'}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  Insertar
                 </button>
                 <span className="compile-target">
                   <strong>{target ? basename(target) : 'Sin documento'}</strong>
@@ -656,6 +720,17 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
               </>
             }
           />
+          {insertWhere && (
+            <InsertDialog
+              session={session}
+              projectName={snap.name}
+              whereLabel={insertWhere}
+              canEdit={canEdit}
+              onInsert={insertElement}
+              onUpdated={updateEverywhere}
+              onClose={() => setInsertWhere(null)}
+            />
+          )}
           {shareOpen && (
             <ShareDialog projectId={session.id} projectName={snap.name} userId={userId} role={role} onClose={() => setShareOpen(false)} onLeft={onExit} />
           )}

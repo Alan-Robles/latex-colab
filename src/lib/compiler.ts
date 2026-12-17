@@ -125,7 +125,40 @@ export interface CompileOutput {
   texLog: string;
 }
 
-export async function compileProject(project: Project): Promise<CompileOutput> {
+// El motor compila una cosa a la vez: el documento y las vistas previas de "Insertar" se turnan.
+let chain: Promise<unknown> = Promise.resolve();
+function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const run = chain.then(fn, fn);
+  chain = run.catch(() => undefined);
+  return run;
+}
+
+/** Compila un documento suelto (vista previa de un elemento). Devuelve el PDF o el log si falla. */
+export function compileSource(source: string, engine: Project['engine'] = 'pdflatex'): Promise<{ pdf?: Uint8Array; log: string }> {
+  return exclusive(async () => {
+    const r = runner ?? (await initEngine());
+    const extras = await loadExtraFiles();
+    const Tool = engine === 'xelatex' ? XeLatex : engine === 'lualatex' ? LuaLatex : PdfLatex;
+    const result = await new Tool(r).compile({ input: source, mainTexPath: 'preview.tex', additionalFiles: extras, rerun: false });
+    let log = result.log;
+    try {
+      const out = await r.readProjectFiles();
+      const f = out.find((x) => x.path === 'preview.log' || x.path.endsWith('/preview.log'));
+      if (f) log = typeof f.content === 'string' ? f.content : new TextDecoder().decode(f.content);
+    } catch {
+      // Sin .log.
+    }
+    if (status.state === 'loading') setStatus({ state: 'ready' });
+    // El motor a veces marca éxito aunque TeX se detuvo sin escribir el PDF.
+    return { pdf: result.success && result.pdf?.length ? result.pdf : undefined, log };
+  });
+}
+
+export function compileProject(project: Project): Promise<CompileOutput> {
+  return exclusive(() => compileProjectNow(project));
+}
+
+async function compileProjectNow(project: Project): Promise<CompileOutput> {
   const main = project.files[project.mainFile];
   if (!main || main.kind !== 'text') {
     throw new Error(`No se encontró el archivo principal "${project.mainFile}".`);
