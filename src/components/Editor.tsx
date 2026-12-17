@@ -3,8 +3,8 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } 
 import { defaultKeymap, indentWithTab } from '@codemirror/commands';
 import {
   bracketMatching,
-  defaultHighlightStyle,
   foldGutter,
+  HighlightStyle,
   foldKeymap,
   indentOnInput,
   StreamLanguage,
@@ -25,6 +25,7 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
+import { tags as t } from '@lezer/highlight';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import * as Y from 'yjs';
 import type { ProjectSession } from '../lib/collab';
@@ -42,19 +43,49 @@ interface Props {
   /** Lectores: pueden ver y seleccionar, no editar. */
   readOnly?: boolean;
   onCompile: () => void;
+  /** Clic en el texto: línea (1-based) donde quedó el cursor, para ubicarla en el PDF. */
+  onLineClick?: (line: number) => void;
+  /** Saltar a una línea (desde el PDF o el log). `n` cambia en cada petición. */
+  reveal?: { line: number; n: number } | null;
 }
+
+/** Posición y scroll de cada archivo, para que al volver a una pestaña quede donde estaba. */
+const memory = new Map<string, { head: number; scroll: number }>();
 
 const latexLang = StreamLanguage.define(stex);
 
-const theme = EditorView.theme({
-  '&': { height: '100%', fontSize: '14px' },
-  '.cm-scroller': { fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace", lineHeight: '1.55' },
-  '.cm-gutters': { backgroundColor: 'var(--panel)', borderRight: '1px solid var(--border)', color: 'var(--muted)' },
-  '.cm-activeLineGutter': { backgroundColor: 'var(--hover)' },
-  '.cm-activeLine': { backgroundColor: 'rgba(42, 111, 219, 0.05)' },
-  '&.cm-focused': { outline: 'none' },
-  '.cm-ySelectionInfo': { fontFamily: 'Inter, -apple-system, sans-serif', fontSize: '11px', padding: '1px 4px', opacity: 1 },
-});
+const theme = EditorView.theme(
+  {
+    '&': { height: '100%', fontSize: '13.5px', color: '#d6d8dd', backgroundColor: 'transparent' },
+    '.cm-scroller': { fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace", lineHeight: '1.65' },
+    '.cm-content': { caretColor: '#f1f2f4', padding: '12px 0 40vh' },
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#f1f2f4' },
+    '.cm-gutters': { backgroundColor: 'transparent', border: 'none', color: '#4b5059' },
+    '.cm-lineNumbers .cm-gutterElement': { padding: '0 14px 0 18px' },
+    '.cm-activeLineGutter': { backgroundColor: 'transparent', color: '#9aa0aa' },
+    '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.03)' },
+    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'rgba(92, 148, 255, 0.28) !important' },
+    '.cm-selectionMatch': { backgroundColor: 'rgba(92, 148, 255, 0.14)' },
+    '&.cm-focused .cm-matchingBracket': { backgroundColor: 'rgba(255, 255, 255, 0.1)', outline: 'none' },
+    '.cm-foldGutter span': { color: '#4b5059' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-panels': { backgroundColor: '#16171a', color: '#d6d8dd' },
+    '.cm-tooltip': { backgroundColor: '#1c1e22', border: '1px solid #33363c', color: '#d6d8dd' },
+    '.cm-ySelectionInfo': { fontFamily: 'Inter, -apple-system, sans-serif', fontSize: '10.5px', fontWeight: '600', padding: '1px 5px', opacity: 1 },
+  },
+  { dark: true },
+);
+
+// Colores del modo stex (LaTeX): comandos azules, argumentos ámbar, comentarios grises.
+const highlight = HighlightStyle.define([
+  { tag: [t.tagName, t.function(t.variableName)], color: '#82aaff' },
+  { tag: [t.bracket, t.squareBracket, t.brace], color: '#e8b86d' },
+  { tag: [t.atom, t.string, t.special(t.variableName), t.variableName], color: '#e8b86d' },
+  { tag: t.keyword, color: '#c792ea' },
+  { tag: t.number, color: '#f78c6c' },
+  { tag: t.comment, color: '#6b7280', fontStyle: 'italic' },
+  { tag: t.invalid, color: '#ff6b6b' },
+]);
 
 // Equivalente a basicSetup pero sin history(): deshacer lo maneja Yjs (solo tus cambios).
 const setup: Extension = [
@@ -66,7 +97,7 @@ const setup: Extension = [
   dropCursor(),
   EditorState.allowMultipleSelections.of(true),
   indentOnInput(),
-  syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+  syntaxHighlighting(highlight),
   bracketMatching(),
   closeBrackets(),
   autocompletion(),
@@ -85,12 +116,14 @@ const setup: Extension = [
   ]),
 ];
 
-export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session, fileId, path, readOnly = false, onCompile }, ref) {
+export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session, fileId, path, readOnly = false, onCompile, onLineClick, reveal }, ref) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onCompileRef = useRef(onCompile);
+  const onLineClickRef = useRef(onLineClick);
   useEffect(() => {
     onCompileRef.current = onCompile;
+    onLineClickRef.current = onLineClick;
   });
 
   // Un EditorView por archivo abierto; se recrea al cambiar de archivo (el texto vive en Yjs).
@@ -108,30 +141,55 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session,
       ]),
       theme,
       yCollab(text, session.provider.awareness, { undoManager: session.undoManagerFor(text, fileId) }),
+      EditorView.domEventHandlers({
+        mouseup: (_e, view) => {
+          // Después de que CodeMirror mueva el cursor.
+          setTimeout(() => {
+            const head = view.state.selection.main.head;
+            onLineClickRef.current?.(view.state.doc.lineAt(head).number);
+          }, 0);
+          return false;
+        },
+      }),
     ];
     if (isLatex) extensions.push(latexLang);
     if (readOnly) extensions.push(EditorState.readOnly.of(true));
+    const doc = text.toString();
+    const saved = memory.get(fileId);
+    const head = saved ? Math.min(saved.head, doc.length) : 0;
     const view = new EditorView({
       parent: hostRef.current!,
-      state: EditorState.create({ doc: text.toString(), extensions }),
+      state: EditorState.create({ doc, extensions, selection: { anchor: head } }),
     });
     viewRef.current = view;
+    if (saved) requestAnimationFrame(() => (view.scrollDOM.scrollTop = saved.scroll));
     view.focus();
     return () => {
+      memory.set(fileId, { head: view.state.selection.main.head, scroll: view.scrollDOM.scrollTop });
       view.destroy();
       viewRef.current = null;
     };
   }, [session, fileId, isLatex, readOnly]);
 
+  useEffect(() => {
+    if (!reveal) return;
+    // Espera a que el editor de esta pestaña exista (puede haberse abierto en este mismo render).
+    const id = requestAnimationFrame(() => goTo(viewRef.current, reveal.line));
+    return () => cancelAnimationFrame(id);
+  }, [reveal]);
+
   useImperativeHandle(ref, () => ({
     goToLine(line: number) {
-      const view = viewRef.current;
-      if (!view) return;
-      const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
-      view.dispatch({ selection: { anchor: l.from, head: l.to }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) });
-      view.focus();
+      goTo(viewRef.current, line);
     },
   }));
 
   return <div className="editor-host" ref={hostRef} />;
 });
+
+function goTo(view: EditorView | null, line: number) {
+  if (!view) return;
+  const l = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
+  view.dispatch({ selection: { anchor: l.from, head: l.to }, effects: EditorView.scrollIntoView(l.from, { y: 'center' }) });
+  view.focus();
+}

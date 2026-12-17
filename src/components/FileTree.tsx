@@ -12,10 +12,8 @@ interface TreeNode {
 interface Props {
   files: string[];
   folders: string[];
+  /** Archivo de la pestaña activa. */
   selected: string | null;
-  mainFile: string;
-  /** Archivos .tex con \documentclass (se pueden elegir como principal). */
-  compilable: string[];
   /** Quién del equipo tiene abierto cada archivo. */
   peersByFile: Record<string, Peer[]>;
   /** Lectores: sin crear, subir, mover, renombrar ni borrar. */
@@ -27,7 +25,6 @@ interface Props {
   onRename: (path: string, type: 'file' | 'folder') => void;
   onDelete: (path: string, type: 'file' | 'folder') => void;
   onMove: (path: string, type: 'file' | 'folder', targetFolder: string) => void;
-  onSetMain: (path: string) => void;
 }
 
 function buildTree(files: string[], folders: string[]): TreeNode[] {
@@ -54,20 +51,18 @@ function buildTree(files: string[], folders: string[]): TreeNode[] {
   return root.children;
 }
 
-function fileIcon(path: string): string {
+function fileKind(path: string): string {
   const ext = extOf(path);
-  if (ext === 'tex') return 'TeX';
-  if (ext === 'bib') return 'Bib';
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'eps'].includes(ext)) return 'Img';
-  if (ext === 'pdf') return 'PDF';
-  if (['sty', 'cls', 'bst'].includes(ext)) return 'Sty';
-  return 'Txt';
+  if (ext === 'tex') return 'tex';
+  if (ext === 'bib') return 'bib';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'eps', 'pdf'].includes(ext)) return 'img';
+  return 'other';
 }
 
 const DRAG_TYPE = 'application/x-latex-colab-path';
 
 export function FileTree(props: Props) {
-  const { files, folders, selected, mainFile, onSelect } = props;
+  const { files, folders, selected, onSelect } = props;
   const tree = useMemo(() => buildTree(files, folders), [files, folders]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -115,12 +110,11 @@ export function FileTree(props: Props) {
     const isFolder = node.type === 'folder';
     const isOpen = isFolder && !collapsed.has(node.path);
     const isSelected = isFolder ? focusFolder === node.path : selected === node.path && focusFolder === null;
-    const isMain = node.path === mainFile;
     return (
       <li key={node.path}>
         <div
           className={`tree-row${isSelected ? ' selected' : ''}${isFolder && dropTarget === node.path ? ' drop' : ''}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
+          style={{ paddingLeft: 10 + depth * 16 }}
           draggable={!props.readOnly}
           onDragStart={(e) => e.dataTransfer.setData(DRAG_TYPE, JSON.stringify([node.type, node.path]))}
           {...(props.readOnly ? {} : isFolder ? dropProps(node.path) : dropProps(dirname(node.path)))}
@@ -135,9 +129,13 @@ export function FileTree(props: Props) {
           }}
           title={node.path}
         >
-          <span className={`tree-icon ${isFolder ? 'folder' : `file-${fileIcon(node.path).toLowerCase()}`}`}>
-            {isFolder ? (isOpen ? '▾' : '▸') : fileIcon(node.path)}
-          </span>
+          {isFolder ? (
+            <svg className={`tree-chevron${isOpen ? ' open' : ''}`} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          ) : (
+            <span className={`tree-kind kind-${fileKind(node.path)}`} aria-hidden="true" />
+          )}
           <span className="tree-name">{node.name}</span>
           {!isFolder &&
             (props.peersByFile[node.path] ?? []).map((p) => (
@@ -145,20 +143,20 @@ export function FileTree(props: Props) {
                 {p.name.slice(0, 1).toUpperCase()}
               </span>
             ))}
-          {isMain && <span className="main-badge" title="Archivo que se compila">principal</span>}
-          {!props.readOnly && <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
-            {!isFolder && props.compilable.includes(node.path) && !isMain && (
-              <button title="Compilar este archivo" onClick={() => props.onSetMain(node.path)}>
-                ★
+          {!props.readOnly && (
+            <span className="tree-actions" onClick={(e) => e.stopPropagation()}>
+              <button aria-label={`Renombrar ${node.name}`} title="Renombrar" onClick={() => props.onRename(node.path, node.type)}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <path d="M4 20h4L19 9l-4-4L4 16z" />
+                </svg>
               </button>
-            )}
-            <button title="Renombrar" onClick={() => props.onRename(node.path, node.type)}>
-              ✎
-            </button>
-            <button title="Eliminar" onClick={() => props.onDelete(node.path, node.type)}>
-              ✕
-            </button>
-          </span>}
+              <button aria-label={`Eliminar ${node.name}`} title="Eliminar" onClick={() => props.onDelete(node.path, node.type)}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+                  <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                </svg>
+              </button>
+            </span>
+          )}
         </div>
         {isFolder && isOpen && node.children.length > 0 && <ul>{node.children.map((c) => renderNode(c, depth + 1))}</ul>}
       </li>
@@ -167,17 +165,25 @@ export function FileTree(props: Props) {
 
   return (
     <div className="file-tree">
-      <div className="panel-header">
+      <div className="tree-header">
         <span>Archivos</span>
-        <div className="panel-header-actions" hidden={props.readOnly}>
-          <button title="Nuevo archivo" onClick={() => props.onNewFile(activeFolder)}>
-            ＋ Archivo
+        <div className="tree-header-actions" hidden={props.readOnly}>
+          <button className="icon-btn" aria-label="Nuevo archivo" title="Nuevo archivo" onClick={() => props.onNewFile(activeFolder)}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+              <path d="M14 3v5h5M12 12v6M9 15h6" />
+            </svg>
           </button>
-          <button title="Nueva carpeta" onClick={() => props.onNewFolder(activeFolder)}>
-            ＋ Carpeta
+          <button className="icon-btn" aria-label="Nueva carpeta" title="Nueva carpeta" onClick={() => props.onNewFolder(activeFolder)}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              <path d="M12 10v6M9 13h6" />
+            </svg>
           </button>
-          <button title="Subir archivos (imágenes, .bib, .tex…)" onClick={() => uploadRef.current?.click()}>
-            ⇪ Subir
+          <button className="icon-btn" aria-label="Subir archivos" title="Subir archivos (imágenes, .bib, .tex…)" onClick={() => uploadRef.current?.click()}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <path d="M12 16V4M7 9l5-5 5 5M5 20h14" />
+            </svg>
           </button>
           <input
             ref={uploadRef}
@@ -199,17 +205,12 @@ export function FileTree(props: Props) {
         }}
       >
         <ul>{tree.map((n) => renderNode(n, 0))}</ul>
-        <p className="tree-hint">
-          {activeFolder ? (
-            <>
-              Destino: <code>{activeFolder}/</code>
-            </>
-          ) : (
-            'Destino: raíz del proyecto'
-          )}
-          <br />
-          Arrastra archivos aquí para subirlos o muévelos entre carpetas.
-        </p>
+        {!props.readOnly && (
+          <p className="tree-hint">
+            {activeFolder ? <>Nuevos archivos en <code>{activeFolder}/</code> · </> : null}
+            Arrastra archivos aquí para subirlos.
+          </p>
+        )}
       </div>
     </div>
   );

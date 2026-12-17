@@ -9,13 +9,14 @@ import {
 } from 'react';
 import { renameProjectRecord, ROLE_LABEL, type Role } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { readUpload, type ConnStatus, type LocalUser, type Peer, type ProjectSession } from '../lib/collab';
+import { readUpload, type ConnStatus, type FileEntry, type LocalUser, type Peer, type ProjectSession } from '../lib/collab';
 import { compileProject, subscribeEngine, type EngineStatus } from '../lib/compiler';
 import { parseLog, type LogIssue } from '../lib/logParser';
-import { basename, dirname, isTextPath, isValidPath, joinPath, normalizePath } from '../lib/paths';
+import { basename, dirname, extOf, isTextPath, isValidPath, joinPath, normalizePath } from '../lib/paths';
 import { downloadBlob, exportZip } from '../lib/projects';
 import { touchRecent } from '../lib/recent';
 import { AUTH_DISABLED } from '../lib/supabase';
+import { SyncTex, type Rect } from '../lib/synctex';
 import type { Engine } from '../lib/types';
 import { BinaryPreview } from './BinaryPreview';
 import { useDialog } from './Dialog';
@@ -35,57 +36,49 @@ interface Props {
 
 type CompileState =
   | { status: 'idle' }
-  | { status: 'compiling' }
+  | { status: 'compiling'; target: string }
   | { status: 'done'; success: boolean; ms: number };
 
+/** Pestañas de cada persona (no se comparten con el equipo): ids de archivo, estables al renombrar. */
+interface Tabs {
+  ids: string[];
+  active: string | null;
+  /** Último documento (.tex con \documentclass) que estuvo activo: se compila si la pestaña activa no lo es. */
+  lastDoc: string | null;
+}
+
 const DOCCLASS = /^[^%\n]*\\documentclass/m;
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const SHORTCUT = IS_MAC ? '⌘S' : 'Ctrl+S';
+
+function loadTabs(projectId: string, files: FileEntry[], mainFile: string): Tabs {
+  const exists = (id: string | null) => !!id && files.some((f) => f.id === id);
+  try {
+    const raw = JSON.parse(localStorage.getItem(`latex-colab:tabs:${projectId}`) ?? 'null') as Tabs | null;
+    if (raw) {
+      const ids = raw.ids.filter(exists);
+      if (ids.length) return { ids, active: exists(raw.active) ? raw.active : ids[0], lastDoc: exists(raw.lastDoc) ? raw.lastDoc : null };
+    }
+  } catch {
+    // Pestañas guardadas dañadas: empezamos de nuevo.
+  }
+  const first = files.find((f) => f.path === mainFile) ?? files.find((f) => f.kind === 'text');
+  return { ids: first ? [first.id] : [], active: first?.id ?? null, lastDoc: first?.id ?? null };
+}
 
 export function Workspace({ session, userId, user, role, onExit }: Props) {
   const dialog = useDialog();
   const auth = useAuth();
   const canEdit = role !== 'viewer';
-  const [shareOpen, setShareOpen] = useState(false);
   const snap = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const byId = useMemo(() => new Map(snap.files.map((f) => [f.id, f])), [snap.files]);
+  const filePaths = useMemo(() => snap.files.map((f) => f.path), [snap.files]);
 
-  // El archivo abierto se sigue por id: si alguien lo renombra, sigue abierto.
-  const [openId, setOpenId] = useState<string | null>(() => {
-    const s = session.getSnapshot();
-    return (s.files.find((f) => f.path === s.mainFile) ?? s.files.find((f) => f.kind === 'text'))?.id ?? null;
-  });
-  const current = snap.files.find((f) => f.id === openId);
-  const openFile = current?.path ?? null;
-  const openFileByPath = useCallback(
-    (path: string | null) => setOpenId(path ? (session.getSnapshot().files.find((f) => f.path === path)?.id ?? null) : null),
-    [session],
-  );
-
-  const [engine, setEngine] = useState<EngineStatus>({ state: 'idle' });
-  const [compile, setCompile] = useState<CompileState>({ status: 'idle' });
-  const [pdf, setPdf] = useState<Uint8Array | null>(null);
-  const [rawLog, setRawLog] = useState('');
-  const [issues, setIssues] = useState<LogIssue[]>([]);
-  const [showLog, setShowLog] = useState(false);
-  const [split, setSplit] = useState(0.5);
-  const [conn, setConn] = useState<ConnStatus>(session.status);
-  const [peers, setPeers] = useState<Peer[]>(() => session.peers());
-  const [copied, setCopied] = useState(false);
-  const editorRef = useRef<HTMLDivElement>(null);
-  const editorHandle = useRef<EditorHandle>(null);
-
-  useEffect(() => subscribeEngine(setEngine), []);
-  useEffect(() => session.onStatus(setConn), [session]);
-  useEffect(() => session.onPeers(() => setPeers(session.peers())), [session]);
-  useEffect(() => session.setOpenFile(openFile), [session, openFile]);
-  useEffect(() => {
-    if (AUTH_DISABLED) void touchRecent(session.id, snap.name);
-  }, [session.id, snap.name]);
-
-  // Archivos que se pueden compilar (.tex con \documentclass). Se recalcula poco después de cada cambio.
+  // ---------- Archivos que se pueden compilar ----------
   const computeCompilable = useCallback(() => {
     const out: string[] = [];
     for (const f of session.getSnapshot().files) {
-      if (!f.path.endsWith('.tex')) continue;
-      if (DOCCLASS.test(session.getText(f.path)?.toString() ?? '')) out.push(f.path);
+      if (f.path.endsWith('.tex') && DOCCLASS.test(session.getText(f.path)?.toString() ?? '')) out.push(f.path);
     }
     return out.sort();
   }, [session]);
@@ -103,25 +96,127 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     };
   }, [session, computeCompilable]);
 
+  // ---------- Pestañas ----------
+  const [tabs, setTabs] = useState<Tabs>(() => loadTabs(session.id, snap.files, snap.mainFile));
+  useEffect(() => {
+    localStorage.setItem(`latex-colab:tabs:${session.id}`, JSON.stringify(tabs));
+  }, [session.id, tabs]);
+  // Si alguien borra un archivo, se cierra su pestaña.
+  useEffect(() => {
+    setTabs((t) => {
+      const ids = t.ids.filter((id) => byId.has(id));
+      if (ids.length === t.ids.length) return t;
+      return { ids, active: t.active && byId.has(t.active) ? t.active : (ids[0] ?? null), lastDoc: t.lastDoc && byId.has(t.lastDoc) ? t.lastDoc : null };
+    });
+  }, [byId]);
+
+  const current = tabs.active ? byId.get(tabs.active) : undefined;
+  const openFile = current?.path ?? null;
+
+  const openTab = useCallback(
+    (id: string) => {
+      const f = session.getSnapshot().files.find((x) => x.id === id);
+      if (!f) return;
+      setTabs((t) => {
+        const at = t.active ? t.ids.indexOf(t.active) : -1;
+        const ids = t.ids.includes(id) ? t.ids : [...t.ids.slice(0, at + 1), id, ...t.ids.slice(at + 1)];
+        return { ids, active: id, lastDoc: DOCCLASS.test(session.getText(f.path)?.toString() ?? '') ? id : t.lastDoc };
+      });
+    },
+    [session],
+  );
+  const openPath = useCallback(
+    (path: string) => {
+      const f = session.getSnapshot().files.find((x) => x.path === path);
+      if (f) openTab(f.id);
+      return f?.id ?? null;
+    },
+    [session, openTab],
+  );
+  const closeTab = (id: string) =>
+    setTabs((t) => {
+      const i = t.ids.indexOf(id);
+      const ids = t.ids.filter((x) => x !== id);
+      const active = t.active === id ? (ids[Math.min(i, ids.length - 1)] ?? null) : t.active;
+      return { ids, active, lastDoc: t.lastDoc };
+    });
+
+  // ---------- Qué se compila: la pestaña activa, o el último documento abierto ----------
+  const activeIsDoc = !!openFile && texFiles.includes(openFile);
+  const lastDocPath = tabs.lastDoc ? byId.get(tabs.lastDoc)?.path : undefined;
+  const target =
+    (activeIsDoc ? openFile : null) ??
+    (lastDocPath && texFiles.includes(lastDocPath) ? lastDocPath : null) ??
+    (texFiles.includes(snap.mainFile) ? snap.mainFile : null) ??
+    texFiles[0] ??
+    null;
+  const targetRef = useRef(target);
+  targetRef.current = target;
+
+  // ---------- Estado general ----------
+  const [engine, setEngine] = useState<EngineStatus>({ state: 'idle' });
+  const [compile, setCompile] = useState<CompileState>({ status: 'idle' });
+  const [pdf, setPdf] = useState<Uint8Array | null>(null);
+  const [compiledPath, setCompiledPath] = useState<string | null>(null);
+  const [sync, setSync] = useState<SyncTex | null>(null);
+  const [highlights, setHighlights] = useState<{ rects: Rect[]; n: number } | null>(null);
+  const [reveal, setReveal] = useState<{ id: string; line: number; n: number } | null>(null);
+  const [rawLog, setRawLog] = useState('');
+  const [issues, setIssues] = useState<LogIssue[]>([]);
+  const [showLog, setShowLog] = useState(false);
+  const [split, setSplit] = useState(0.5);
+  const [conn, setConn] = useState<ConnStatus>(session.status);
+  const [peers, setPeers] = useState<Peer[]>(() => session.peers());
+  const [shareOpen, setShareOpen] = useState(false);
+  const [sideOpen, setSideOpen] = useState(() => localStorage.getItem('latex-colab:side') !== 'closed');
+  const [note, setNote] = useState<string | null>(null);
+  const editorHandle = useRef<EditorHandle>(null);
+  const counter = useRef(0);
+  const next = () => ++counter.current;
+
+  useEffect(() => subscribeEngine(setEngine), []);
+  useEffect(() => session.onStatus(setConn), [session]);
+  useEffect(() => session.onPeers(() => setPeers(session.peers())), [session]);
+  useEffect(() => session.setOpenFile(openFile), [session, openFile]);
+  useEffect(() => localStorage.setItem('latex-colab:side', sideOpen ? 'open' : 'closed'), [sideOpen]);
+  useEffect(() => {
+    if (AUTH_DISABLED) void touchRecent(session.id, snap.name);
+  }, [session.id, snap.name]);
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), 4500);
+    return () => clearTimeout(t);
+  }, [note]);
+
   // ---------- Compilación (en el navegador de cada quien) ----------
   const compilingRef = useRef(false);
   const pendingRef = useRef(false);
   const runCompile = useCallback(async () => {
+    const goal = targetRef.current;
+    if (!goal) {
+      setNote('No hay documento para compilar: abre un .tex con \\documentclass.');
+      return;
+    }
     if (compilingRef.current) {
       pendingRef.current = true;
       return;
     }
     compilingRef.current = true;
-    setCompile({ status: 'compiling' });
+    setCompile({ status: 'compiling', target: goal });
     try {
-      const p = await session.toProject();
+      const p = { ...(await session.toProject()), mainFile: goal };
       const { result, ms, texLog } = await compileProject(p);
-      if (result.pdf) setPdf(result.pdf);
+      if (result.pdf) {
+        setPdf(result.pdf);
+        setCompiledPath(goal);
+        setHighlights(null);
+        setSync(result.synctex ? await SyncTex.fromBytes(result.synctex, Object.keys(p.files)) : null);
+      }
       const fullLog = texLog ? `${texLog}\n\n===== Salida del motor =====\n${result.log}` : result.log;
       setRawLog(fullLog);
       const found: LogIssue[] = parseLog(fullLog, Object.keys(p.files), session.textContents()).map((i) => ({
         ...i,
-        file: i.file ?? p.mainFile,
+        file: i.file ?? goal,
       }));
       if (!result.success && !found.some((i) => i.level === 'error')) {
         found.unshift({ level: 'error', message: 'La compilación falló. Revisa el log completo.' });
@@ -155,10 +250,40 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [runCompile]);
 
-  // ---------- Operaciones de archivos ----------
-  const filePaths = useMemo(() => snap.files.map((f) => f.path), [snap.files]);
-  const exists = (path: string) => filePaths.includes(path) || snap.folders.includes(path);
+  // ---------- Localizador: código ↔ PDF (SyncTeX) ----------
+  const onEditorLine = (path: string, line: number) => {
+    if (extOf(path) !== 'tex') return;
+    if (!sync) {
+      if (!compiledPath) setNote(`Compila para ubicar esta línea en el PDF (${SHORTCUT}).`);
+      return;
+    }
+    const rects = sync.forward(path, line);
+    if (rects.length) {
+      setHighlights({ rects, n: next() });
+      setNote(null);
+    } else if (!sync.files.has(path)) {
+      setHighlights(null);
+      setNote(`El PDF es de ${basename(compiledPath ?? '')}: compila ${basename(path)} para ubicar esta línea.`);
+    }
+  };
 
+  const onPdfClick = (page: number, x: number, y: number) => {
+    const loc = sync?.reverse(page, x, y);
+    if (!loc) return;
+    const id = openPath(loc.path);
+    if (!id) return;
+    setReveal({ id, line: loc.line, n: next() });
+    setHighlights({ rects: sync!.forward(loc.path, loc.line), n: next() });
+  };
+
+  const onJump = (issue: LogIssue) => {
+    const file = issue.file && filePaths.includes(issue.file) ? issue.file : target;
+    const id = file ? openPath(file) : null;
+    if (id && issue.line) setReveal({ id, line: issue.line, n: next() });
+  };
+
+  // ---------- Operaciones de archivos ----------
+  const exists = (path: string) => filePaths.includes(path) || snap.folders.includes(path);
   const info = (title: string, message: string) => dialog.confirm({ title, message, confirm: 'Entendido' });
 
   const askPath = async (title: string, initialPath: string, confirm: string): Promise<string | null> => {
@@ -180,7 +305,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
       return void (await info('Tipo no editable', 'Solo se pueden crear archivos de texto (.tex, .bib, .sty, .txt…). Para imágenes usa "Subir".'));
     }
     session.createTextFile(path);
-    setTimeout(() => openFileByPath(path), 0);
+    setTimeout(() => openPath(path), 0);
   };
 
   const onNewFolder = async (folder: string) => {
@@ -226,8 +351,8 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     if (to) await movePath(path, to, type);
   };
 
-  const onMove = (path: string, type: 'file' | 'folder', target: string) => {
-    if (dirname(path) !== target) void movePath(path, joinPath(target, basename(path)), type);
+  const onMove = (path: string, type: 'file' | 'folder', dest: string) => {
+    if (dirname(path) !== dest) void movePath(path, joinPath(dest, basename(path)), type);
   };
 
   const onDelete = async (path: string, type: 'file' | 'folder') => {
@@ -266,8 +391,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     const link = `${window.location.origin}${window.location.pathname}#/p/${session.id}`;
     try {
       await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setNote('Enlace del proyecto copiado.');
     } catch {
       await dialog.prompt({ title: 'Enlace del proyecto', label: 'Compártelo con tu equipo', initial: link, confirm: 'Listo' });
     }
@@ -278,12 +402,6 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     downloadBlob(await exportZip(p), `${p.name}.zip`);
   };
 
-  const onJump = (issue: LogIssue) => {
-    const file = issue.file && filePaths.includes(issue.file) ? issue.file : snap.mainFile;
-    openFileByPath(file);
-    if (issue.line) setTimeout(() => editorHandle.current?.goToLine(issue.line!), 50);
-  };
-
   // ---------- Divisor editor | PDF ----------
   const mainRef = useRef<HTMLDivElement>(null);
   const startDrag = (e: ReactMouseEvent) => {
@@ -291,7 +409,7 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     const host = mainRef.current;
     if (!host) return;
     const rect = host.getBoundingClientRect();
-    const move = (ev: MouseEvent) => setSplit(Math.min(0.8, Math.max(0.2, (ev.clientX - rect.left) / rect.width)));
+    const move = (ev: MouseEvent) => setSplit(Math.min(0.75, Math.max(0.25, (ev.clientX - rect.left) / rect.width)));
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
@@ -308,163 +426,240 @@ export function Workspace({ session, userId, user, role, onExit }: Props) {
     return m;
   }, [peers]);
 
+  const tabFiles = tabs.ids.map((id) => byId.get(id)).filter((f): f is FileEntry => !!f);
+  const tabLabel = (f: FileEntry) => {
+    const name = basename(f.path);
+    const dup = tabFiles.some((o) => o.id !== f.id && basename(o.path) === name);
+    return { name, folder: dup ? dirname(f.path) : '' };
+  };
+
   const errorCount = issues.filter((i) => i.level === 'error').length;
   const warnCount = issues.length - errorCount;
+  const compiling = compile.status === 'compiling';
+  const targetNote = !target
+    ? 'abre un .tex con \\documentclass'
+    : compiledPath && compiledPath !== target && !compiling
+      ? `El PDF muestra ${basename(compiledPath)}`
+      : activeIsDoc
+        ? 'pestaña activa'
+        : 'último documento abierto';
+
+  const statusText =
+    compile.status === 'compiling'
+      ? `Compilando ${basename(compile.target)}…`
+      : compile.status === 'done'
+        ? compile.success
+          ? `✓ ${basename(compiledPath ?? '')} · ${(compile.ms / 1000).toFixed(1)} s${warnCount ? ` · ${warnCount} aviso${warnCount > 1 ? 's' : ''}` : ''}`
+          : `✕ Error al compilar · ${errorCount} error${errorCount === 1 ? '' : 'es'}`
+        : 'Sin compilar todavía';
 
   return (
-    <div className="workspace">
-      <header className="topbar">
-        <button className="btn ghost" onClick={onExit} title="Volver a mis proyectos">
-          ← Proyectos
-        </button>
-        <button className="project-name" onClick={onRenameProject} title="Renombrar proyecto">
-          {snap.name}
-        </button>
-        {!canEdit && <span className="role-badge role-viewer">Solo lectura</span>}
-        <span className={`conn conn-${conn}`} title={conn === 'connected' ? 'Sincronizado con el equipo' : 'Sin conexión: tus cambios se guardan y se enviarán al reconectar'}>
-          {conn === 'connected' ? 'En línea' : conn === 'connecting' ? 'Conectando…' : 'Sin conexión'}
-        </span>
-        {uploading > 0 && <span className="save-state pending">Subiendo {uploading}…</span>}
-
-        <div className="topbar-spacer" />
-
-        <div className="peers">
-          {peers.map((p) => (
-            <span key={p.clientId} className="avatar" style={{ background: p.color }} title={`${p.name}${p.file ? ` · ${p.file}` : ''}`}>
-              {p.name.slice(0, 1).toUpperCase()}
-            </span>
-          ))}
-          <button className="avatar me" style={{ background: user.color }} title={`Tú: ${user.name} (cambiar nombre)`} onClick={onChangeName}>
-            {user.name.slice(0, 1).toUpperCase()}
-          </button>
-        </div>
-        <button className="btn" onClick={onShare} title={AUTH_DISABLED ? 'Copiar el enlace del proyecto' : `Miembros e invitaciones · tu rol: ${ROLE_LABEL[role]}`}>
-          {copied ? '✓ Enlace copiado' : 'Compartir'}
-        </button>
-
-        <label className="field">
-          <span>Compilar</span>
-          <select value={snap.mainFile} disabled={!canEdit} onChange={(e) => session.setMeta('mainFile', e.target.value)}>
-            {!texFiles.includes(snap.mainFile) && <option value={snap.mainFile}>{snap.mainFile}</option>}
-            {texFiles.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>Motor</span>
-          <select value={snap.engine} disabled={!canEdit} onChange={(e) => session.setMeta('engine', e.target.value as Engine)}>
-            <option value="pdflatex">pdfLaTeX</option>
-            <option value="xelatex">XeLaTeX</option>
-            <option value="lualatex">LuaLaTeX</option>
-          </select>
-        </label>
-        <button className="btn btn-primary compile-btn" onClick={() => void runCompile()} disabled={engine.state === 'error'} title="Compilar (Ctrl/⌘ + S)">
-          {compile.status === 'compiling' ? 'Compilando…' : 'Compilar'}
-        </button>
-        <button className={`btn log-btn${errorCount ? ' has-errors' : ''}`} onClick={() => setShowLog((s) => !s)}>
-          Log
-          {compile.status === 'done' && (
-            <>
-              {errorCount > 0 && <span className="count err">{errorCount}</span>}
-              {warnCount > 0 && <span className="count warn">{warnCount}</span>}
-            </>
-          )}
-        </button>
-        <button className="btn" onClick={onDownloadZip} title="Descargar el proyecto completo en .zip">
-          ⤓ .zip
-        </button>
-      </header>
-
-      {engine.state === 'loading' && (
-        <div className="engine-banner">
-          Descargando paquetes de LaTeX a tu navegador
-          {engine.percent !== null ? ` · ${engine.percent}%` : '…'} (solo la primera vez; después quedan guardados)
-          <div className="progress">
-            <div style={{ width: `${engine.percent ?? 5}%` }} />
+    <div className="ws">
+      {sideOpen ? (
+        <aside className="side">
+          <div className="side-top">
+            <button className="logo" onClick={onExit} aria-label="Mis proyectos" title="Mis proyectos">
+              ∫
+            </button>
+            <div className="side-top-actions">
+              <button className="icon-btn" onClick={onChangeName} aria-label="Tu nombre" title={`Tu nombre: ${user.name}`}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <circle cx="12" cy="8" r="4" />
+                  <path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />
+                </svg>
+              </button>
+              <button className="icon-btn" onClick={() => setSideOpen(false)} aria-label="Ocultar panel" title="Ocultar panel">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="16" rx="2" />
+                  <path d="M9 4v16" />
+                </svg>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
-      {engine.state === 'error' && <div className="engine-banner error">No se pudo iniciar el motor LaTeX: {engine.message}</div>}
 
-      <div className="body">
-        <aside className="sidebar">
+          <div className="side-project">
+            <button className="project-title" onClick={onRenameProject} title={canEdit ? 'Renombrar proyecto' : snap.name} disabled={!canEdit}>
+              {snap.name}
+            </button>
+            <button className="share-pill" onClick={onShare} title={AUTH_DISABLED ? 'Copiar el enlace del proyecto' : `Miembros e invitaciones · tu rol: ${ROLE_LABEL[role]}`}>
+              Compartir
+            </button>
+          </div>
+          {!canEdit && <div className="readonly-note">Solo lectura: puedes ver y compilar, no editar.</div>}
+
           <FileTree
             files={filePaths}
             folders={snap.folders}
             selected={openFile}
-            mainFile={snap.mainFile}
-            compilable={texFiles}
             peersByFile={peersByFile}
             readOnly={!canEdit}
-            onSelect={(p) => openFileByPath(p || null)}
+            onSelect={(p) => p && openPath(p)}
             onNewFile={onNewFile}
             onNewFolder={onNewFolder}
             onUpload={onUpload}
             onRename={onRename}
             onDelete={onDelete}
             onMove={onMove}
-            onSetMain={(p) => session.setMeta('mainFile', p)}
           />
-        </aside>
 
-        <div className="main" ref={mainRef}>
-          <section className="editor-pane" style={{ width: `${split * 100}%` }}>
-            <div className="panel-header">
-              <span>{openFile ?? 'Ningún archivo abierto'}</span>
-              <div className="panel-header-actions">
-                {openFile &&
-                  (peersByFile[openFile] ?? []).map((p) => (
-                    <span key={p.clientId} className="peer-chip" style={{ borderColor: p.color, color: p.color }}>
-                      {p.name}
-                    </span>
-                  ))}
-                {canEdit && openFile && openFile !== snap.mainFile && texFiles.includes(openFile) && (
-                  <button onClick={() => session.setMeta('mainFile', openFile)}>★ Compilar este archivo</button>
-                )}
+          <div className="side-foot">
+            <span className={`conn conn-${conn}`} title={conn === 'connected' ? 'Sincronizado con el equipo' : 'Sin conexión: tus cambios se guardan y se enviarán al reconectar'}>
+              {conn === 'connected' ? 'En línea' : conn === 'connecting' ? 'Conectando…' : 'Sin conexión'}
+            </span>
+            <div className="avatars">
+              {peers.map((p) => (
+                <span key={p.clientId} className="avatar" style={{ background: p.color }} title={`${p.name}${p.file ? ` · ${p.file}` : ''}`}>
+                  {p.name.slice(0, 1).toUpperCase()}
+                </span>
+              ))}
+              <button className="avatar" style={{ background: user.color }} title={`Tú: ${user.name}`} onClick={onChangeName}>
+                {user.name.slice(0, 1).toUpperCase()}
+              </button>
+            </div>
+          </div>
+        </aside>
+      ) : (
+        <aside className="rail">
+          <button className="logo" onClick={onExit} aria-label="Mis proyectos" title="Mis proyectos">
+            ∫
+          </button>
+          <button className="icon-btn" onClick={() => setSideOpen(true)} aria-label="Mostrar panel" title="Mostrar panel">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+            </svg>
+          </button>
+        </aside>
+      )}
+
+      <div className="ws-main" ref={mainRef}>
+        <section className="editor-col" style={{ width: `${split * 100}%` }}>
+          <div className="tabs-bar" role="tablist" aria-label="Archivos abiertos">
+            {tabFiles.map((f) => {
+              const { name, folder } = tabLabel(f);
+              const on = f.id === tabs.active;
+              return (
+                <div key={f.id} className={`tab${on ? ' on' : ''}`}>
+                  <button
+                    role="tab"
+                    aria-selected={on}
+                    className="tab-open"
+                    onClick={() => openTab(f.id)}
+                    onAuxClick={(e) => e.button === 1 && closeTab(f.id)}
+                    title={f.path}
+                  >
+                    <span className={`tree-kind kind-${f.path.endsWith('.tex') ? 'tex' : f.path.endsWith('.bib') ? 'bib' : f.kind === 'binary' ? 'img' : 'other'}`} aria-hidden="true" />
+                    {name}
+                    {folder && <span className="tab-folder">{folder}</span>}
+                    {(peersByFile[f.path] ?? []).map((p) => (
+                      <span key={p.clientId} className="peer-dot" style={{ background: p.color }} title={`${p.name} está aquí`}>
+                        {p.name.slice(0, 1).toUpperCase()}
+                      </span>
+                    ))}
+                  </button>
+                  <button className="tab-close" onClick={() => closeTab(f.id)} aria-label={`Cerrar ${name}`} title="Cerrar">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6 6 18" />
+                    </svg>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {engine.state === 'loading' && (
+            <div className="engine-banner">
+              Descargando paquetes de LaTeX a tu navegador{engine.percent !== null ? ` · ${engine.percent}%` : '…'} (solo la primera vez)
+              <div className="progress">
+                <div style={{ width: `${engine.percent ?? 5}%` }} />
               </div>
             </div>
-            <div className="editor-area" ref={editorRef}>
-              {current?.kind === 'text' && (
-                <Editor
-                  ref={editorHandle}
-                  key={current.id}
-                  session={session}
-                  fileId={current.id}
-                  path={current.path}
-                  readOnly={!canEdit}
-                  onCompile={() => void runCompile()}
-                />
-              )}
-              {current?.kind === 'binary' && current.hash && (
-                <BinaryPreview projectId={session.id} path={current.path} hash={current.hash} size={current.size ?? 0} />
-              )}
-              {!current && <div className="empty">Elige un archivo del panel izquierdo.</div>}
-            </div>
-            {showLog && <LogPanel issues={issues} rawLog={rawLog} onJump={onJump} onClose={() => setShowLog(false)} />}
-          </section>
-          <div className="splitter" onMouseDown={startDrag} />
-          <section className="pdf-pane" style={{ width: `${(1 - split) * 100}%` }}>
-            <PdfViewer pdf={pdf} filename={`${basename(snap.mainFile).replace(/\.tex$/, '')}.pdf`} />
-            {shareOpen && (
-              <ShareDialog
-                projectId={session.id}
-                projectName={snap.name}
-                userId={userId}
-                role={role}
-                onClose={() => setShareOpen(false)}
-                onLeft={onExit}
+          )}
+          {engine.state === 'error' && <div className="engine-banner error">No se pudo iniciar el motor LaTeX: {engine.message}</div>}
+
+          <div className="editor-area">
+            {current?.kind === 'text' && (
+              <Editor
+                ref={editorHandle}
+                key={current.id}
+                session={session}
+                fileId={current.id}
+                path={current.path}
+                readOnly={!canEdit}
+                onCompile={() => void runCompile()}
+                onLineClick={(line) => onEditorLine(current.path, line)}
+                reveal={reveal && reveal.id === current.id ? reveal : null}
               />
             )}
-            {compile.status === 'done' && (
-              <div className={`compile-status ${compile.success ? 'ok' : 'fail'}`}>
-                {compile.success ? `Compilado en ${(compile.ms / 1000).toFixed(1)} s` : 'Error al compilar'}
-              </div>
+            {current?.kind === 'binary' && current.hash && (
+              <BinaryPreview projectId={session.id} path={current.path} hash={current.hash} size={current.size ?? 0} />
             )}
-          </section>
-        </div>
+            {!current && <div className="empty">Abre un archivo desde el panel de la izquierda.</div>}
+          </div>
+
+          {showLog && <LogPanel issues={issues} rawLog={rawLog} onJump={onJump} onClose={() => setShowLog(false)} />}
+
+          <div className="statusbar">
+            <button
+              className={`status-compile${compile.status === 'done' ? (compile.success ? ' ok' : ' fail') : ''}`}
+              onClick={() => setShowLog((s) => !s)}
+              title={showLog ? 'Ocultar el log' : 'Ver el log'}
+            >
+              {statusText}
+            </button>
+            <span className="status-spacer" />
+            <span className="status-note">
+              {note ?? (uploading > 0 ? `Subiendo ${uploading} archivo(s)…` : 'Clic en el código o en el PDF para ubicarlo en el otro lado')}
+            </span>
+            <button className="icon-btn" onClick={onDownloadZip} aria-label="Descargar el proyecto en .zip" title="Descargar el proyecto en .zip">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M21 8v12H3V8M1 4h22v4H1zM10 12h4" />
+              </svg>
+            </button>
+          </div>
+        </section>
+
+        <div className="splitter" onMouseDown={startDrag} role="separator" aria-orientation="vertical" aria-label="Cambiar tamaño de los paneles" />
+
+        <section className="pdf-col" style={{ width: `${(1 - split) * 100}%` }}>
+          <PdfViewer
+            pdf={pdf}
+            filename={`${basename(compiledPath ?? target ?? 'documento').replace(/\.tex$/, '')}.pdf`}
+            highlights={highlights}
+            onSyncClick={sync ? onPdfClick : undefined}
+            dimmed={compiling}
+            toolbarLeft={
+              <>
+                <button className="compile-btn" onClick={() => void runCompile()} disabled={!target || engine.state === 'error'} title={`Compilar (${SHORTCUT})`}>
+                  <svg className={compiling ? 'spin' : ''} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+                    <path d="M21 3v5h-5" />
+                  </svg>
+                  {compiling ? 'Compilando…' : 'Compilar'}
+                </button>
+                <span className="compile-target">
+                  <strong>{target ? basename(target) : 'Sin documento'}</strong>
+                  <span>{targetNote}</span>
+                </span>
+                <select
+                  className="engine-select"
+                  value={snap.engine}
+                  disabled={!canEdit}
+                  onChange={(e) => session.setMeta('engine', e.target.value as Engine)}
+                  aria-label="Motor de LaTeX"
+                  title="Motor de LaTeX (para todo el proyecto)"
+                >
+                  <option value="pdflatex">pdfLaTeX</option>
+                  <option value="xelatex">XeLaTeX</option>
+                  <option value="lualatex">LuaLaTeX</option>
+                </select>
+              </>
+            }
+          />
+          {shareOpen && (
+            <ShareDialog projectId={session.id} projectName={snap.name} userId={userId} role={role} onClose={() => setShareOpen(false)} onLeft={onExit} />
+          )}
+        </section>
       </div>
     </div>
   );
