@@ -102,6 +102,10 @@ export function LoginScreen({ reason }: { reason?: string }) {
         </div>
       )}
       {error && <p className="error-text">{error}</p>}
+      <p className="login-legal">
+        Al entrar aceptas que guardemos tu nombre, tu correo y tus proyectos para que funcione la app.{' '}
+        <a href="/privacidad.html">Política de privacidad</a>
+      </p>
     </div>
   );
 }

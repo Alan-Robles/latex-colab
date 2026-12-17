@@ -1983,3 +1983,13 @@ code {
 .color-dot.auto-default {
   border: 2px dashed rgba(255, 255, 255, 0.7);
 }
+.login-legal {
+  max-width: 460px;
+  margin-top: 18px;
+  font-size: 12px;
+  color: var(--faint);
+  line-height: 1.5;
+}
+.login-legal a {
+  color: var(--muted);
+}
