@@ -27,6 +27,7 @@ import {
 } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
+import { latexCompletion, scanProject, type ProjectInfo } from '../lib/latexCompletion';
 import * as Y from 'yjs';
 import type { ProjectSession } from '../lib/collab';
 import { extOf } from '../lib/paths';
@@ -74,7 +75,16 @@ const theme = EditorView.theme(
     '.cm-foldGutter span': { color: '#4b5059' },
     '&.cm-focused': { outline: 'none' },
     '.cm-panels': { backgroundColor: '#16171a', color: '#d6d8dd' },
-    '.cm-tooltip': { backgroundColor: '#1c1e22', border: '1px solid #33363c', color: '#d6d8dd' },
+    '.cm-tooltip': { backgroundColor: '#1c1e22', border: '1px solid #33363c', color: '#d6d8dd', borderRadius: '8px' },
+    '.cm-tooltip.cm-tooltip-autocomplete': { padding: '4px', boxShadow: '0 12px 32px rgba(0,0,0,0.45)' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: "'JetBrains Mono', Menlo, monospace", fontSize: '12.5px', maxHeight: '18em', minWidth: '280px' },
+    '.cm-tooltip-autocomplete ul li': { padding: '3px 8px', borderRadius: '5px', display: 'flex', alignItems: 'baseline', gap: '10px' },
+    '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'rgba(92, 148, 255, 0.22)', color: '#f1f2f4' },
+    '.cm-completionLabel': { flexShrink: '0' },
+    '.cm-completionMatchedText': { textDecoration: 'none', color: '#82aaff', fontWeight: '600' },
+    '.cm-completionDetail': { marginLeft: 'auto', fontFamily: 'Inter, sans-serif', fontStyle: 'normal', fontSize: '11.5px', color: '#8b9099', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '260px' },
+    '.cm-completionIcon': { display: 'none' },
+    '.cm-snippetField': { backgroundColor: 'rgba(92, 148, 255, 0.14)', borderRadius: '2px' },
     '.cm-ySelectionInfo': { fontFamily: 'Inter, -apple-system, sans-serif', fontSize: '10.5px', fontWeight: '600', padding: '1px 5px', opacity: 1 },
   },
   { dark: true },
@@ -104,7 +114,6 @@ const setup: Extension = [
   syntaxHighlighting(highlight),
   bracketMatching(),
   closeBrackets(),
-  autocompletion(),
   rectangularSelection(),
   crosshairCursor(),
   highlightActiveLine(),
@@ -130,6 +139,29 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session,
     onLineClickRef.current = onLineClick;
   });
 
+  // Datos del proyecto para las sugerencias (etiquetas, bibliografía, archivos). Se recalculan
+  // solo cuando el documento cambió desde la última vez.
+  const infoRef = useRef<{ dirty: boolean; value: { info: ProjectInfo; allFiles: string[] } | null }>({ dirty: true, value: null });
+  useEffect(() => {
+    const mark = () => (infoRef.current.dirty = true);
+    session.doc.on('update', mark);
+    return () => session.doc.off('update', mark);
+  }, [session]);
+  const getInfo = () => {
+    const cache = infoRef.current;
+    if (cache.dirty || !cache.value) {
+      const files = session.getSnapshot().files;
+      const texts = files
+        .filter((f) => f.kind === 'text' && /\.(tex|bib|sty|cls)$/.test(f.path))
+        .map((f) => ({ path: f.path, text: session.getText(f.path)?.toString() ?? '' }));
+      cache.value = { info: scanProject(texts), allFiles: files.map((f) => f.path) };
+      cache.dirty = false;
+    }
+    return cache.value;
+  };
+  const getInfoRef = useRef(getInfo);
+  getInfoRef.current = getInfo;
+
   // Un EditorView por archivo abierto; se recrea al cambiar de archivo (el texto vive en Yjs).
   const ext = extOf(path);
   const isLatex = ['tex', 'sty', 'cls', 'bib', 'bbx', 'cbx', 'ltx'].includes(ext);
@@ -153,7 +185,14 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ session,
         },
       }),
     ];
-    if (isLatex) extensions.push(latexLang);
+    if (isLatex) {
+      extensions.push(
+        latexLang,
+        autocompletion({ override: [latexCompletion(() => getInfoRef.current())], activateOnTyping: true, maxRenderedOptions: 60, icons: false }),
+      );
+    } else {
+      extensions.push(autocompletion());
+    }
     if (readOnly) extensions.push(EditorState.readOnly.of(true));
     const doc = text.toString();
     const saved = memory.get(fileId);
