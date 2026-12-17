@@ -7,7 +7,7 @@ import {
   type DownloadProgress,
   type FileInput,
 } from 'texlyre-busytex';
-import { dirname, joinPath } from './paths';
+import { basename, dirname, joinPath } from './paths';
 import type { Project } from './types';
 
 // El motor (TeX Live 2026 compilado a WebAssembly) corre en un Web Worker dentro
@@ -138,8 +138,16 @@ export async function compileProject(project: Project): Promise<CompileOutput> {
   const biber = usesBiblatex && !biblatexWithBibtex;
   const bibtex = !biber && (/\\bibliography\s*\{/.test(sources) || biblatexWithBibtex);
 
+  // El motor compila desde la carpeta del documento principal. Para que las rutas
+  // (\input, \includegraphics, \bibliography) sean relativas a la RAÍZ del proyecto,
+  // como en Overleaf, un documento dentro de una carpeta se compila a través de un
+  // archivo envoltorio en la raíz que solo hace \input de él.
+  const nested = dirname(project.mainFile) !== '';
+  const mainTexPath = nested ? `latexcolab-${basename(project.mainFile)}` : project.mainFile;
+  const input = nested ? `\\input{${project.mainFile}}\n` : main.content;
+
   const projectFiles: FileInput[] = Object.entries(project.files)
-    .filter(([path]) => path !== project.mainFile)
+    .filter(([path]) => nested || path !== project.mainFile)
     .map(([path, f]) => ({ path, content: f.content }));
   // Los archivos del proyecto tienen prioridad sobre los paquetes extra.
   const extras = (await loadExtraFiles()).filter((f) => !(f.path in project.files));
@@ -148,8 +156,8 @@ export async function compileProject(project: Project): Promise<CompileOutput> {
   const Tool = project.engine === 'xelatex' ? XeLatex : project.engine === 'lualatex' ? LuaLatex : PdfLatex;
   const t0 = performance.now();
   const result = await new Tool(r).compile({
-    input: main.content,
-    mainTexPath: project.mainFile,
+    input,
+    mainTexPath,
     additionalFiles,
     bibtex,
     biber,
@@ -157,7 +165,7 @@ export async function compileProject(project: Project): Promise<CompileOutput> {
   });
   let texLog = '';
   try {
-    const logName = project.mainFile.replace(/\.tex$/, '.log');
+    const logName = mainTexPath.replace(/\.tex$/, '.log');
     const out = await r.readProjectFiles();
     const log = out.find((f) => f.path === logName || f.path.endsWith(`/${logName}`));
     if (log) texLog = typeof log.content === 'string' ? log.content : new TextDecoder().decode(log.content);
