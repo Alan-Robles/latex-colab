@@ -3,6 +3,7 @@ import type { ProjectSession } from '../../lib/collab';
 import { KINDS, kindInfo, nextName, type ElementKind, type ElementRecord } from '../../lib/elements';
 import { useDialog } from '../Dialog';
 import { EnginePreview } from './EnginePreview';
+import { BuilderErrorBoundary } from './ErrorBoundary';
 import { BUILDERS, KindIcon, THUMBS } from './registry';
 
 interface Props {
@@ -176,6 +177,7 @@ export function InsertDialog({ session, projectName, whereLabel, canEdit, onInse
                 </svg>
               </button>
             </header>
+            <BuilderErrorBoundary onReset={() => setEditing(null)}>
             <div className="builder-body">
               <div className="builder-controls">
                 {def && <def.Editor data={editing.data as never} name={editing.name} onChange={(data: unknown) => setEditing((e) => (e ? { ...e, data } : e))} />}
@@ -194,6 +196,7 @@ export function InsertDialog({ session, projectName, whereLabel, canEdit, onInse
                 )}
               </div>
             </div>
+            </BuilderErrorBoundary>
             <footer className="builder-foot">
               <span className="where">
                 {!nameOk ? <span className="error-text">Ese nombre ya existe o no es válido.</span> : <>Se insertará en <strong>{whereLabel}</strong></>}

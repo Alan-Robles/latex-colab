@@ -1,5 +1,6 @@
 import { escapeTex, type BuildResult } from '../../lib/elements';
 import { useRef } from 'react';
+import { ColorDot, nodeColor } from './ColorDot';
 import type { BuilderDef, BuilderProps } from './types';
 import { useCaret } from './useCaret';
 
@@ -10,6 +11,8 @@ export interface TreeData {
   direction: 'down' | 'right';
   shape: 'box' | 'circle' | 'plain';
   caption: string;
+  /** Color de LaTeX por nodo (por su texto). */
+  colors?: Record<string, string>;
 }
 
 interface Node {
@@ -65,6 +68,25 @@ function Editor({ data, onChange }: BuilderProps<TreeData>) {
         }}
       />
       {roots.length > 1 && <div className="preview-error">Un árbol tiene una sola raíz: deja sin sangría solo la primera línea.</div>}
+      <div className="field-label">Colores de los nodos</div>
+      <div className="node-colors">
+        {flatten(roots).map(({ node, depth }, k) => (
+          <div key={`${k}-${node.label}`} className="node-color-row" style={{ paddingLeft: depth * 16 }}>
+            <ColorDot
+              value={data.colors?.[node.label] ?? ''}
+              onChange={(c) => {
+                const colors = { ...(data.colors ?? {}) };
+                if (c) colors[node.label] = c;
+                else delete colors[node.label];
+                set({ colors });
+              }}
+              label={node.label}
+              auto={data.shape === 'box' ? '#eef3ff' : data.shape === 'circle' ? '#ffffff' : '#000000'}
+            />
+            <span>{node.label}</span>
+          </div>
+        ))}
+      </div>
       <div className="field-label">Dirección</div>
       <div className="seg">
         <button className={data.direction === 'down' ? 'on' : ''} onClick={() => set({ direction: 'down' })}>
@@ -96,10 +118,17 @@ function Editor({ data, onChange }: BuilderProps<TreeData>) {
   );
 }
 
-function bracket(n: Node, depth: number): string {
+function flatten(nodes: Node[], depth = 0): { node: Node; depth: number }[] {
+  return nodes.flatMap((n) => [{ node: n, depth }, ...flatten(n.children, depth + 1)]);
+}
+
+function bracket(n: Node, depth: number, d: TreeData): string {
   const pad = '  '.repeat(depth + 1);
-  const kids = n.children.map((c) => `\n${bracket(c, depth + 1)}`).join('');
-  return `${pad}[{${escapeTex(n.label)}}${kids}${n.children.length ? `\n${pad}` : ''}]`;
+  const c = d.colors?.[n.label] ?? '';
+  // Solo texto: se colorea la letra; con forma: relleno suave y borde.
+  const opts = c ? (d.shape === 'plain' ? `, text=${c}!75!black` : nodeColor(c)) : '';
+  const kids = n.children.map((k) => `\n${bracket(k, depth + 1, d)}`).join('');
+  return `${pad}[{${escapeTex(n.label)}}${opts}${kids}${n.children.length ? `\n${pad}` : ''}]`;
 }
 
 function build(d: TreeData, name: string): BuildResult {
@@ -117,7 +146,7 @@ function build(d: TreeData, name: string): BuildResult {
     '  \\centering',
     '  \\begin{forest}',
     `    for tree={${node}, align=center, s sep+=6pt${grow}, edge={thick}}`,
-    bracket(root, 1),
+    bracket(root, 1, d),
     '  \\end{forest}',
     d.caption ? `  \\caption{${escapeTex(d.caption)}}` : '',
     `  \\label{fig:${name}}`,

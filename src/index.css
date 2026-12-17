@@ -1872,3 +1872,114 @@ code {
 .eq-key .katex {
   font-size: 1.12em;
 }
+.builder-crash {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 32px;
+}
+.builder-crash code {
+  color: var(--danger);
+}
+
+/* Selector de color */
+.color-dot-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.color-dot {
+  display: inline-block;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #000;
+  vertical-align: middle;
+}
+.color-dot.auto {
+  background: conic-gradient(#ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+  opacity: 0.6;
+}
+.color-pop {
+  position: absolute;
+  z-index: 20;
+  top: 28px;
+  left: -6px;
+  width: 232px;
+  padding: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+}
+.color-auto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 12.5px;
+}
+.color-auto:hover,
+.color-auto.on {
+  background: var(--hover);
+}
+.color-auto .color-dot {
+  width: 16px;
+  height: 16px;
+}
+.color-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+.color-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.3);
+}
+.color-swatch:hover {
+  transform: scale(1.1);
+}
+.color-swatch.on {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.color-hint {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.node-colors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: #121316;
+}
+.node-color-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  font-size: 13px;
+}
+.color-dot.auto-default {
+  border: 2px dashed rgba(255, 255, 255, 0.7);
+}

@@ -168,7 +168,8 @@ function Editor({ data, name, onChange }: BuilderProps<EquationData>) {
     setCaret(start + (caret >= 0 ? caret + (selected ? selected.length : 0) : text.length));
   };
 
-  const items = PALETTE.find((p) => p.tab === tab)!.items;
+  // "Matrices" no está en la paleta (tiene su propio panel): sin esto la app se caía.
+  const items = PALETTE.find((p) => p.tab === tab)?.items ?? [];
   const rendered = useMemo(
     () =>
       items.map((it) => ({

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { DialogProvider } from './components/Dialog';
+import { AppErrorBoundary } from './components/insert/ErrorBoundary';
 import { LoginScreen, SetupScreen } from './components/LoginScreen';
 import { ProjectList } from './components/ProjectList';
 import { Workspace } from './components/Workspace';
@@ -29,11 +30,13 @@ const go = (id: string | null) => {
 export default function App() {
   if (!SUPABASE_CONFIGURED && !AUTH_DISABLED) return <SetupScreen />;
   return (
-    <DialogProvider>
-      <AuthProvider>
-        <Root />
-      </AuthProvider>
-    </DialogProvider>
+    <AppErrorBoundary>
+      <DialogProvider>
+        <AuthProvider>
+          <Root />
+        </AuthProvider>
+      </DialogProvider>
+    </AppErrorBoundary>
   );
 }
 

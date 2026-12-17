@@ -1,4 +1,5 @@
 import { escapeTex, type BuildResult } from '../../lib/elements';
+import { ColorDot, nodeColor } from './ColorDot';
 import type { BuilderDef, BuilderProps } from './types';
 
 // Diagramas de flujo con TikZ: una lista de pasos de arriba abajo. Las decisiones siguen
@@ -10,6 +11,8 @@ export interface Step {
   text: string;
   /** Para decisiones: a qué paso va el "No" (índice), o -1 para nada. */
   no: number;
+  /** Color de LaTeX (red, blue…) o '' para el de su forma. */
+  color?: string;
 }
 
 export interface DiagramData {
@@ -51,6 +54,7 @@ function Editor({ data, onChange }: BuilderProps<DiagramData>) {
       {data.steps.map((s, i) => (
         <div key={s.id} className="step-row">
           <span className="step-num">{i + 1}</span>
+          <ColorDot value={s.color ?? ''} onChange={(color) => setStep(i, { color })} label={`paso ${i + 1}`} auto={AUTO_CSS[s.shape]} />
           <select className="select" value={s.shape} onChange={(e) => setStep(i, { shape: e.target.value as Step['shape'] })} aria-label={`Forma del paso ${i + 1}`}>
             {SHAPES.map((o) => (
               <option key={o.value} value={o.value}>
@@ -96,6 +100,15 @@ function Editor({ data, onChange }: BuilderProps<DiagramData>) {
   );
 }
 
+/** Cómo se ve el color automático de cada forma (para el circulito). */
+const AUTO_CSS: Record<Step['shape'], string> = {
+  start: '#d9f5d9',
+  end: '#fbd9d9',
+  process: '#e2e2fb',
+  decision: '#fde6cc',
+  io: '#ece0f0',
+};
+
 const STYLE: Record<Step['shape'], string> = {
   start: 'lcterm, fill=green!12',
   end: 'lcterm, fill=red!12',
@@ -107,7 +120,7 @@ const STYLE: Record<Step['shape'], string> = {
 function build(d: DiagramData, name: string): BuildResult {
   const nodes = d.steps.map((s, i) => {
     const pos = i === 0 ? '' : ` [below=of s${i - 1}]`;
-    return `    \\node[${STYLE[s.shape]}] (s${i})${pos} {${escapeTex(s.text)}};`;
+    return `    \\node[${STYLE[s.shape]}${nodeColor(s.color ?? '')}] (s${i})${pos} {${escapeTex(s.text)}};`;
   });
   const arrows: string[] = [];
   let side = 0;
